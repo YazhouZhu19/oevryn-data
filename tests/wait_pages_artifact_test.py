@@ -75,6 +75,23 @@ class VisibilityTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
         self.assertEqual(clock.sleeps, [5, 5, 5])
 
+    def test_count_list_lag_resets_confirmation_in_either_direction(self):
+        listed = inventory()['artifacts']
+        for lagging in [{'total_count': 1, 'artifacts': []},
+                        {'total_count': 0, 'artifacts': listed}]:
+            with self.subTest(lagging=lagging):
+                result, clock, calls = self.wait([inventory(), lagging, inventory(), inventory()])
+                self.assertEqual(result['id'], ARTIFACT)
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(clock.sleeps, [5, 5, 5])
+
+    def test_incomplete_inventory_cannot_confirm_visibility(self):
+        for incomplete in [{}, {'artifacts': []}, {'total_count': 1, 'artifacts': None},
+                           {'total_count': True, 'artifacts': []}, {'total_count': -1, 'artifacts': []}]:
+            with self.subTest(incomplete=incomplete):
+                _, _, calls = self.wait([inventory(), incomplete, inventory(), inventory()])
+                self.assertEqual(len(calls), 4)
+
     def test_wrong_uploaded_id_cannot_authorize_an_older_artifact(self):
         stale = inventory()
         stale['artifacts'][0]['id'] -= 1
@@ -84,7 +101,9 @@ class VisibilityTests(unittest.TestCase):
     def test_permanently_missing_or_wrong_id_stops_at_deadline(self):
         wrong = inventory()
         wrong['artifacts'][0]['id'] -= 1
-        for value in [{'total_count': 0, 'artifacts': []}, wrong]:
+        for value in [{'total_count': 0, 'artifacts': []}, wrong,
+                      {'total_count': 1, 'artifacts': []},
+                      {'total_count': 0, 'artifacts': inventory()['artifacts']}, {}]:
             with self.subTest(value=value):
                 clock, calls = Clock(), []
 
@@ -113,7 +132,7 @@ class VisibilityTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_malformed_expired_foreign_duplicate_and_empty_artifacts_fail_immediately(self):
-        cases = [None, {}, {'total_count': 1, 'artifacts': []}]
+        cases = [None, {'total_count': 2, 'artifacts': []}]
         for field, value in [('name', 'other'), ('expired', True), ('expired', None),
                              ('size_in_bytes', 0), ('size_in_bytes', True),
                              ('id', '14750710244'), ('workflow_run', {'id': RUN + 1}),
@@ -121,10 +140,13 @@ class VisibilityTests(unittest.TestCase):
             item = inventory()
             item['artifacts'][0][field] = value
             cases.append(item)
+            cases.append(dict(item, total_count=0))
+            cases.append({'artifacts': item['artifacts']})
         duplicate = inventory()
         duplicate['artifacts'].append(copy.deepcopy(duplicate['artifacts'][0]))
         duplicate['total_count'] = 2
         cases.append(duplicate)
+        cases.append(dict(duplicate, total_count=1))
         for item in cases:
             with self.subTest(item=item), self.assertRaises(ValueError):
                 gate.matching_artifact(item, ARTIFACT, RUN)

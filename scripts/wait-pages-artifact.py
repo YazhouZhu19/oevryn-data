@@ -87,15 +87,29 @@ def matching_artifact(payload, expected_id, run_id):
     if not isinstance(payload, dict):
         raise ValueError('Invalid artifact inventory')
     artifacts, count = payload.get('artifacts'), payload.get('total_count')
-    if (not isinstance(artifacts, list) or type(count) is not int or count < 0
-            or count != len(artifacts) or count > 100):
-        raise ValueError('Malformed or incomplete artifact inventory')
+    listed = len(artifacts) if isinstance(artifacts, list) else None
+    # An explicit duplicate or unsafe listed artifact must stop deployment.
+    if (type(count) is int and count > 1) or (listed is not None and listed > 1):
+        raise ValueError('More than one Pages artifact exists for this run')
+    if listed == 1:
+        validate_artifact(artifacts[0], run_id)
+    if listed is None or type(count) is not int or count < 0:
+        raise RetryableError(f'Incomplete artifact inventory (total_count type: '
+                             f'{type(count).__name__}, artifacts type: {type(artifacts).__name__}, '
+                             f'listed: {listed}); waiting for a complete response')
+    # Immediately after upload, the total and list may not agree yet. Neither
+    # half of such a response can serve as one of the two stable observations.
+    if count != len(artifacts):
+        raise RetryableError(f'Pages artifact count ({count}) and list length '
+                             f'({len(artifacts)}) do not agree yet')
     if not artifacts:
         return None
-    # deploy-pages itself requires exactly one artifact with the chosen name.
-    if len(artifacts) != 1:
-        raise ValueError('More than one Pages artifact exists for this run')
     artifact = artifacts[0]
+    # A stale listing from a previous attempt must never authorize its artifact.
+    return artifact if artifact['id'] == expected_id else None
+
+
+def validate_artifact(artifact, run_id):
     if not isinstance(artifact, dict) or artifact.get('name') != ARTIFACT_NAME:
         raise ValueError('Unexpected artifact name in filtered inventory')
     if not positive_integer(artifact.get('id')):
@@ -108,8 +122,6 @@ def matching_artifact(payload, expected_id, run_id):
         raise ValueError('Artifact is expired or expiration state is unknown')
     if not positive_integer(artifact.get('size_in_bytes')):
         raise ValueError('Artifact has no valid nonzero size')
-    # A stale listing from a previous attempt must never authorize its artifact.
-    return artifact if artifact['id'] == expected_id else None
 
 
 def fetch_inventory(url, token, timeout, opener=None):
